@@ -1,0 +1,11 @@
+/tmp
+/worktrees
+.microspace/mail
+__pycache__/
+**/*.agent/conversation/
+**/*.agent/shells.json*
+**/*.agent/stopped.json*
+**/*.agent/reminders.json*
+
+# agent packages stay on disk, untracked
+/agents/

@@ -1,0 +1,27 @@
+#!/bin/zsh
+# Install tmp/FXNanovisor.app into ~/Applications, replacing the one there.
+# Usage: app/scripts/install-app
+#
+# Never opens the app: the user starts and quits FXNanovisor. A running copy keeps its
+# old code until the user quits it and opens it again.
+set -euo pipefail
+
+cd "${0:A:h}/../.."   # the repo root
+app="tmp/FXNanovisor.app"
+dest="$HOME/Applications/FXNanovisor.app"
+
+if [[ ! -f "$app/Contents/Info.plist" ]]; then
+  echo "no $app: run app/scripts/make-app first" >&2
+  exit 2
+fi
+codesign --verify --strict "$app" || { echo "$app fails codesign --verify --strict; rebuild it" >&2; exit 2; }
+if pgrep -xq FXNanovisor; then
+  echo "note: FXNanovisor is running; it keeps the old version until the user quits and reopens it"
+fi
+mkdir -p "$HOME/Applications"
+# remove, then copy: a copy over the old bundle could leave files the new one no longer has
+rm -rf "$dest"
+ditto "$app" "$dest"
+codesign --verify --strict "$dest"
+version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$dest/Contents/Info.plist")"
+echo "installed FXNanovisor $version at $dest (not opened)"

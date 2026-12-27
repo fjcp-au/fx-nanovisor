@@ -1,0 +1,11 @@
+#!/bin/zsh
+# Run FXNanovisor's tests (the NanovisorCore library: HTTP, routes, actions, log, listener).
+# Usage: app/scripts/swift-test [swift test arguments...]
+#
+# Runs on the host, not in MICA's sandbox: SwiftPM's atomic writes need the system's temp
+# directory. The listener's tests bind the loopback on ports the system picks.
+set -euo pipefail
+
+cd "${0:A:h}/../.."   # the repo root
+swift test --package-path app --disable-sandbox --scratch-path tmp/swift-build \
+  --cache-path tmp/swift-cache --manifest-cache local "$@"

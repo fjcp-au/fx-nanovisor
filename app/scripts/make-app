@@ -1,0 +1,106 @@
+#!/bin/zsh
+# Build FXNanovisor and wrap it in tmp/FXNanovisor.app, signed.
+# Usage: app/scripts/make-app [debug|release] [--ad-hoc]   (default: release)
+# --ad-hoc signs with no identity, for CI only; it refuses release, which is always signed with
+# the user's Apple Development identity.
+#
+# Runs on the host, not in MICA's sandbox: SwiftPM's atomic writes and Xcode's actool (which
+# compiles the icon) both need the system's temp and cache directories.
+set -euo pipefail
+
+cd "${0:A:h}/../.."   # the repo root
+config=release
+ad_hoc=0
+for arg in "$@"; do
+  case "$arg" in
+    debug|release) config="$arg" ;;
+    --ad-hoc) ad_hoc=1 ;;
+    *) echo "usage: $0 [debug|release] [--ad-hoc]" >&2; exit 2 ;;
+  esac
+done
+if [[ $ad_hoc == 1 && "$config" == release ]]; then
+  echo "--ad-hoc is for CI builds only (use: make-app debug --ad-hoc): a release is always signed with the Apple Development identity" >&2
+  exit 2
+fi
+
+app="tmp/FXNanovisor.app"
+stage="tmp/FXNanovisor.app.staging"
+swiftpm=(--package-path app --disable-sandbox --scratch-path tmp/swift-build
+         --cache-path tmp/swift-cache --manifest-cache local -c "$config")
+
+# The minimum macOS lives in Info.plist; Package.swift can't read it, so it holds a copy.
+min_os="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' app/Support/Info.plist)"
+if ! grep -qF ".macOS(\"$min_os\")" app/Package.swift; then
+  echo "app/Package.swift must say .macOS(\"$min_os\"), the LSMinimumSystemVersion in app/Support/Info.plist" >&2
+  exit 1
+fi
+
+swift build "${swiftpm[@]}"
+bin_dir="$(swift build "${swiftpm[@]}" --show-bin-path)"
+
+rm -rf "$stage"
+mkdir -p "$stage/Contents/MacOS" "$stage/Contents/Resources"
+cp app/Support/Info.plist "$stage/Contents/Info.plist"
+cp "$bin_dir/FXNanovisor" "$stage/Contents/MacOS/FXNanovisor"
+
+# The version: app/version exactly, when HEAD is tagged v<version> and the tracked files are
+# clean (a release); otherwise <version>+dev.<short hash>, plus .dirty for uncommitted
+# changes. The build number is the count of commits, so it only goes up.
+version="$(tr -d '[:space:]' < app/version)"
+if [[ ! "$version" =~ '^[0-9]+\.[0-9]+\.[0-9]+$' ]]; then
+  echo "app/version must hold one version like 1.2.3, not '$version'" >&2
+  exit 1
+fi
+build="$(git rev-list --count HEAD)"
+dirty=""
+[[ -n "$(git status --porcelain --untracked-files=no)" ]] && dirty=".dirty"
+if [[ -z "$dirty" ]] && git describe --tags --exact-match --match "v$version" HEAD >/dev/null 2>&1; then
+  short="$version"
+else
+  short="$version+dev.$(git rev-parse --short HEAD)$dirty"
+fi
+/usr/libexec/PlistBuddy \
+  -c "Set :CFBundleShortVersionString $short" \
+  -c "Set :CFBundleVersion $build" \
+  "$stage/Contents/Info.plist"
+
+# The icon: app/Support/icon/AppIcon.icon is an Icon Composer package, which only Xcode's
+# actool compiles (into Assets.car, found through CFBundleIconName; an AppIcon.icns fallback
+# comes too on some Xcode releases).
+icon_build="tmp/icon-build"
+rm -rf "$icon_build"
+mkdir -p "$icon_build"
+xcrun actool app/Support/icon/AppIcon.icon \
+  --compile "$icon_build" \
+  --output-format human-readable-text --notices --warnings --errors \
+  --platform macosx --target-device mac --minimum-deployment-target "$min_os" \
+  --app-icon AppIcon --include-all-app-icons \
+  --output-partial-info-plist "$icon_build/partial.plist" >/dev/null
+if [[ ! -f "$icon_build/Assets.car" ]]; then
+  echo "actool produced no Assets.car from app/Support/icon/AppIcon.icon (needs full Xcode 26+)" >&2
+  exit 1
+fi
+cp "$icon_build/Assets.car" "$stage/Contents/Resources/"
+[[ -f "$icon_build/AppIcon.icns" ]] && cp "$icon_build/AppIcon.icns" "$stage/Contents/Resources/"
+
+# Sign with the user's Apple Development identity: it stays the same across rebuilds, so the
+# Keychain's Always Allow for FXMacroscope's token keeps matching. --ad-hoc (CI only) signs with
+# "-", which needs no identity.
+if [[ $ad_hoc == 1 ]]; then
+  identity="-"
+  signed="signed ad hoc"
+else
+  identity="$(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development/ {print $2; exit}')"
+  signed="signed Apple Development"
+fi
+if [[ -z "$identity" ]]; then
+  echo "no Apple Development signing identity in the Keychain: FXNanovisor is signed with the user's" >&2
+  exit 1
+fi
+if ! codesign --force --sign "$identity" "$stage"; then
+  echo "codesign with the Apple Development identity failed (an SSH session has no SecurityAgent: build at the Mac)" >&2
+  exit 1
+fi
+rm -rf "$app"
+mv "$stage" "$app"
+echo "built $app $short ($build, $config, $signed)"

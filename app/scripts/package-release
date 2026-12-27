@@ -1,0 +1,34 @@
+#!/bin/zsh
+# Package the built tmp/FXNanovisor.app as the release's asset, for publish-release:
+# tmp/release/<version>/FXNanovisor-<version>.zip, holding the app at its top level.
+# Usage: app/scripts/package-release        (after make-app release, on the tagged commit)
+#
+# The zip leaves out extended attributes and resource forks (macOS stamps every built file
+# with com.apple.provenance, which ditto would store as ._* AppleDouble entries); the
+# signature covers neither, and the unzipped app verifies. Refuses a dev build: only a clean,
+# tagged build carries a plain version.
+set -euo pipefail
+
+cd "${0:A:h}/../.."   # the repo root
+app="tmp/FXNanovisor.app"
+if [[ ! -f "$app/Contents/Info.plist" ]]; then
+  echo "no $app: run app/scripts/make-app release first" >&2
+  exit 2
+fi
+version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")"
+if [[ ! "$version" =~ '^[0-9]+\.[0-9]+\.[0-9]+$' ]]; then
+  echo "$app is a dev build ($version): build it from a clean, tagged commit" >&2
+  exit 1
+fi
+[[ ! -e "$app/Contents/embedded.provisionprofile" ]] || { echo "$app holds a provisioning profile" >&2; exit 1; }
+codesign --verify --strict "$app"
+
+out="tmp/release/$version"
+rm -rf "$out"
+mkdir -p "$out"
+ditto -c -k --norsrc --noextattr --noacl --keepParent "$app" "$out/FXNanovisor-$version.zip"
+if unzip -Z1 "$out/FXNanovisor-$version.zip" | grep -q '\._'; then
+  echo "the zip holds ._* AppleDouble entries" >&2
+  exit 1
+fi
+echo "packaged $out/FXNanovisor-$version.zip (publish with publish-release version=$version assets=$out, then install with install-release version=$version)"
